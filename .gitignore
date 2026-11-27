@@ -1,0 +1,2 @@
+# 套件存放處，不放進 git（換電腦時執行 npm install 即可還原）
+node_modules/

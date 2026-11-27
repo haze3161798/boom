@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>霓虹踩地雷</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- 頂部資訊列：標題、剩餘地雷數、計時器 -->
+  <header class="top-bar">
+    <h1 class="title">霓虹踩地雷</h1>
+    <div class="stats">
+      <div class="stat">
+        <span class="stat-label">剩餘地雷</span>
+        <span class="stat-value" id="mineCount">10</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">時間（秒）</span>
+        <span class="stat-value" id="timer">0</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- 難度選擇 -->
+    <div class="levels" role="group" aria-label="難度選擇">
+      <button type="button" class="btn level-btn is-active" data-level="easy">初級 9×9</button>
+      <button type="button" class="btn level-btn" data-level="medium">中級 16×16</button>
+    </div>
+
+    <!-- 中央遊戲區：3D 棋盤由 script.js 用 three.js 畫在這裡 -->
+    <div class="board-wrap">
+      <div class="board" id="board"></div>
+    </div>
+
+    <!-- 底部控制列 -->
+    <div class="controls">
+      <button type="button" class="btn" id="restartBtn">重新開始</button>
+      <button type="button" class="btn" id="flagModeBtn" aria-pressed="false">插旗模式：關</button>
+      <button type="button" class="btn" id="rulesBtn">遊戲規則</button>
+    </div>
+  </main>
+
+  <!-- 遊戲規則彈窗 -->
+  <div class="modal" id="rulesModal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+      <h2 id="rulesTitle">遊戲規則</h2>
+      <ul class="rules-list">
+        <li>目標：翻開所有沒有地雷的格子。</li>
+        <li>格子上的數字，代表它周圍 8 格裡共有幾顆地雷。</li>
+        <li>第一下一定安全，放心點。</li>
+        <li>覺得某格是地雷，可以插旗標記：
+          <br>電腦：按滑鼠右鍵。
+          <br>手機：長按格子，或打開下方的「插旗模式」再點格子。</li>
+        <li>翻到地雷就輸了；翻完所有安全格就贏了。</li>
+      </ul>
+      <button type="button" class="btn" id="rulesCloseBtn">我知道了</button>
+    </div>
+  </div>
+
+  <!-- 勝負結算彈窗 -->
+  <div class="modal" id="resultModal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+      <h2 id="resultTitle">結果</h2>
+      <p id="resultText"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="playAgainBtn">再玩一局</button>
+        <button type="button" class="btn btn-ghost" id="resultCloseBtn">看看棋盤</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- three.js：畫 3D 棋盤用的套件（由 npm 安裝在 node_modules 裡），要比 script.js 先載入 -->
+  <script src="node_modules/three/build/three.min.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
