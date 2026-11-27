@@ -12,7 +12,9 @@
   };
 
   var LONG_PRESS_MS = 450;   // 手機長按多久算插旗
-  var RESULT_DELAY_MS = 900; // 結束後等動畫播完再跳出結算
+  var RESULT_DELAY_MS = 900; // 獲勝後等動畫播完再跳出結算
+  var LOSE_DELAY_MS = 1500;  // 踩雷後等爆炸特效播完再跳出結算
+  var DEBRIS_COUNT = 46;     // 爆炸時飛出的碎片數量
   var TILE_HEIGHT = 0.4;     // 方塊未翻開時的高度
   var OPEN_SCALE = 0.3;      // 翻開後方塊壓扁成原本的幾倍高
   var MIN_CELL_PX = 30;      // 每格在螢幕上至少幾像素（太小不好點）
@@ -30,6 +32,7 @@
   var restartBtn = document.getElementById('restartBtn');
   var flagModeBtn = document.getElementById('flagModeBtn');
   var rulesBtn = document.getElementById('rulesBtn');
+  var soundBtn = document.getElementById('soundBtn');
   var rulesModal = document.getElementById('rulesModal');
   var rulesCloseBtn = document.getElementById('rulesCloseBtn');
   var resultModal = document.getElementById('resultModal');
@@ -98,6 +101,18 @@
   var mineMat = new THREE.MeshStandardMaterial({ color: 0xff2bd6, emissive: 0xff2bd6, emissiveIntensity: 0.7, flatShading: true });
   var boomMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xff3860, emissiveIntensity: 1, flatShading: true });
 
+  // 爆炸特效用：碎片與衝擊波光環
+  var debrisGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
+  var debrisMats = [0xff3860, 0xff2bd6, 0xffe94a, 0x00f0ff, 0xffffff].map(function (hex) {
+    return new THREE.MeshBasicMaterial({ color: hex });
+  });
+  var ringGeo = new THREE.RingGeometry(0.55, 0.75, 48);
+  ringGeo.rotateX(-Math.PI / 2); // 平躺在地面上
+  var ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff5c8a, transparent: true, opacity: 1, side: THREE.DoubleSide, depthWrite: false
+  });
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
   var raycaster = new THREE.Raycaster();
   var pointerNdc = new THREE.Vector2();
 
@@ -123,6 +138,18 @@
   var mineObjs = [];     // 結束時顯示的地雷
   var boomObj = null;    // 踩到的那一顆
   var hoverIndex = -1;
+
+  // 爆炸特效狀態
+  var debris = [];       // 飛散中的碎片：{ mesh, vx, vy, vz, spin, life }
+  var shockRing = null;  // 衝擊波光環
+  var shockStart = 0;
+  var shakeUntil = 0;    // 鏡頭震動到什麼時候（秒）
+  var camBase = new THREE.Vector3();
+  var lastFrameTime = 0;
+
+  // 音效狀態
+  var soundOn = true;
+  var audioCtx = null;
 
   // 手機長按用
   var pressTimerId = null;
@@ -175,6 +202,9 @@
     flagObjs = [];
     mineObjs = [];
     boomObj = null;
+    debris = [];
+    shockRing = null;
+    shakeUntil = 0;
 
     for (var i = 0; i < rows * cols; i++) {
       var r = Math.floor(i / cols);
@@ -208,8 +238,126 @@
     scene.add(boardGroup);
 
     // 攝影機從斜上方往下看，距離依棋盤大小調整
-    camera.position.set(0, size * 1.6, size * 0.42);
+    camBase.set(0, size * 1.6, size * 0.42);
+    camera.position.copy(camBase);
     camera.lookAt(0, 0, 0);
+  }
+
+  /* ---------- 音效（用瀏覽器內建的 Web Audio 合成，不需要音檔） ---------- */
+  function getAudio() {
+    if (!soundOn) return null;
+    var AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      if (!audioCtx) audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    } catch (error) {
+      return null;
+    }
+    return audioCtx;
+  }
+
+  // 播一個單音：頻率、長度（秒）、波形、音量、延遲（秒）、結尾滑到的頻率
+  function playTone(freq, duration, type, volume, delay, slideTo) {
+    var ctx = getAudio();
+    if (!ctx) return;
+    var start = ctx.currentTime + (delay || 0);
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + duration);
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + duration + 0.02);
+  }
+
+  function playOpenSound() {
+    playTone(620, 0.09, 'triangle', 0.16, 0, 880);
+  }
+
+  function playFlagSound(isOn) {
+    if (isOn) {
+      playTone(880, 0.07, 'square', 0.08, 0);
+      playTone(1320, 0.09, 'square', 0.08, 0.07);
+    } else {
+      playTone(660, 0.1, 'square', 0.08, 0, 330);
+    }
+  }
+
+  function playWinSound() {
+    [523, 659, 784, 1047].forEach(function (freq, i) {
+      playTone(freq, 0.22, 'triangle', 0.18, i * 0.12);
+    });
+    playTone(1568, 0.5, 'sine', 0.12, 0.48);
+  }
+
+  // 爆炸聲：一段雜訊（轟）加上往下掉的低音（咚）
+  function playBoomSound() {
+    var ctx = getAudio();
+    if (!ctx) return;
+    var now = ctx.currentTime;
+    var length = Math.floor(ctx.sampleRate * 1.1);
+    var buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    var data = buffer.getChannelData(0);
+    for (var i = 0; i < length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2);
+    }
+    var noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    var filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2400, now);
+    filter.frequency.exponentialRampToValueAtTime(90, now + 1);
+    var gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.55, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+    playTone(150, 0.7, 'sine', 0.5, 0, 35);
+  }
+
+  function setSound(on) {
+    soundOn = on;
+    soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    soundBtn.classList.toggle('is-off', !on);
+    soundBtn.textContent = '音效：' + (on ? '開' : '關');
+    if (!on && audioCtx) audioCtx.suspend(); // 關掉時立刻停止正在播的聲音
+  }
+
+  /* ---------- 爆炸特效：碎片飛散、衝擊波光環、鏡頭震動 ---------- */
+  function explodeAt(index) {
+    var origin = tiles[index].position;
+    var now = performance.now() / 1000;
+
+    for (var i = 0; i < DEBRIS_COUNT; i++) {
+      var mesh = new THREE.Mesh(debrisGeo, debrisMats[i % debrisMats.length]);
+      mesh.position.set(origin.x, 0.3, origin.z);
+      var angle = Math.random() * Math.PI * 2;
+      var speed = 1.5 + Math.random() * 4.5;
+      boardGroup.add(mesh);
+      debris.push({
+        mesh: mesh,
+        vx: Math.cos(angle) * speed,
+        vy: 3 + Math.random() * 6,
+        vz: Math.sin(angle) * speed,
+        spin: (Math.random() - 0.5) * 14,
+        life: 0.9 + Math.random() * 0.6
+      });
+    }
+
+    ringMat.opacity = 1;
+    shockRing = new THREE.Mesh(ringGeo, ringMat);
+    shockRing.position.set(origin.x, 0.2, origin.z);
+    boardGroup.add(shockRing);
+    shockStart = now;
+
+    if (!reduceMotion) shakeUntil = now + 0.55;
   }
 
   /* ---------- 依螢幕寬度決定畫布大小 ---------- */
@@ -330,6 +478,8 @@
 
     if (openedCount === rows * cols - mineTotal) {
       win();
+    } else {
+      playOpenSound();
     }
   }
 
@@ -382,6 +532,7 @@
       boardGroup.remove(flagObjs[index]);
       flagObjs[index] = null;
     }
+    playFlagSound(cell.flag);
     updateMineCount();
   }
 
@@ -413,6 +564,11 @@
 
   function lose(boomIndex) {
     endGame();
+    playBoomSound();
+    explodeAt(boomIndex);
+
+    var now = performance.now() / 1000;
+    var boomPos = tiles[boomIndex].position;
 
     // 顯示所有地雷，並標出插錯的旗
     for (var i = 0; i < cells.length; i++) {
@@ -422,6 +578,10 @@
         var isBoom = i === boomIndex;
         var mine = new THREE.Mesh(mineGeo, isBoom ? boomMat : mineMat);
         mine.position.set(tiles[i].position.x, TILE_HEIGHT * OPEN_SCALE + 0.32, tiles[i].position.z);
+        // 離爆炸點越遠的地雷越晚冒出來，像衝擊波掃過去
+        var dist = Math.hypot(tiles[i].position.x - boomPos.x, tiles[i].position.z - boomPos.z);
+        mine.userData.appearAt = now + dist * 0.05;
+        mine.scale.setScalar(isBoom ? 1 : 0.001);
         boardGroup.add(mine);
         mineObjs.push(mine);
         if (isBoom) {
@@ -436,11 +596,12 @@
 
     resultTimeoutId = setTimeout(function () {
       showResult(false);
-    }, RESULT_DELAY_MS);
+    }, LOSE_DELAY_MS);
   }
 
   function win() {
     endGame();
+    playWinSound();
 
     // 自動幫剩下的地雷插上旗
     for (var i = 0; i < cells.length; i++) {
@@ -566,6 +727,11 @@
     setFlagMode(!flagMode);
   });
 
+  soundBtn.addEventListener('click', function () {
+    setSound(!soundOn);
+    if (soundOn) playOpenSound(); // 打開時播一聲，讓人知道有聲音了
+  });
+
   levelBtns.forEach(function (btn) {
     btn.addEventListener('click', function () {
       levelKey = btn.dataset.level;
@@ -611,6 +777,8 @@
   function animate(time) {
     requestAnimationFrame(animate);
     var t = (time || 0) / 1000;
+    var dt = Math.min(t - lastFrameTime, 0.05); // 每一格畫面經過的秒數（切到別的分頁回來時不要暴衝）
+    lastFrameTime = t;
 
     // 方塊翻開時慢慢壓扁
     for (var i = 0; i < tiles.length; i++) {
@@ -623,12 +791,68 @@
 
     // 地雷慢慢旋轉，踩到的那顆會脹縮
     for (var j = 0; j < mineObjs.length; j++) {
-      mineObjs[j].rotation.y = t * 1.5;
-      mineObjs[j].rotation.x = t;
+      var mine = mineObjs[j];
+      mine.rotation.y = t * 1.5;
+      mine.rotation.x = t;
+      if (mine !== boomObj) {
+        // 輪到它時從小變大冒出來
+        var grow = Math.max(0.001, Math.min(1, (t - mine.userData.appearAt) / 0.18));
+        mine.scale.setScalar(grow);
+      }
     }
     if (boomObj) {
       var pulse = 1.25 + Math.sin(t * 9) * 0.25;
       boomObj.scale.set(pulse, pulse, pulse);
+    }
+
+    // 爆炸碎片：往外飛、受重力往下掉、落地彈一下，時間到就消失
+    for (var k = debris.length - 1; k >= 0; k--) {
+      var d = debris[k];
+      d.life -= dt;
+      if (d.life <= 0) {
+        boardGroup.remove(d.mesh);
+        debris.splice(k, 1);
+        continue;
+      }
+      d.vy -= 14 * dt;
+      d.mesh.position.x += d.vx * dt;
+      d.mesh.position.y += d.vy * dt;
+      d.mesh.position.z += d.vz * dt;
+      if (d.mesh.position.y < 0.08 && d.vy < 0) {
+        d.mesh.position.y = 0.08;
+        d.vy *= -0.4;
+        d.vx *= 0.7;
+        d.vz *= 0.7;
+      }
+      d.mesh.rotation.x += d.spin * dt;
+      d.mesh.rotation.z += d.spin * dt;
+      d.mesh.scale.setScalar(Math.min(1, d.life / 0.4));
+    }
+
+    // 衝擊波光環：往外擴大並慢慢變透明
+    if (shockRing) {
+      var p = (t - shockStart) / 0.8;
+      if (p >= 1) {
+        boardGroup.remove(shockRing);
+        shockRing = null;
+      } else {
+        var ringScale = 0.3 + p * Math.max(rows, cols) * 0.9;
+        shockRing.scale.set(ringScale, 1, ringScale);
+        ringMat.opacity = 1 - p;
+      }
+    }
+
+    // 鏡頭震動：越接近結束晃得越小
+    if (t < shakeUntil) {
+      var amp = (shakeUntil - t) * 0.6;
+      camera.position.set(
+        camBase.x + (Math.random() - 0.5) * amp,
+        camBase.y,
+        camBase.z + (Math.random() - 0.5) * amp
+      );
+    } else if (shakeUntil !== 0) {
+      camera.position.copy(camBase);
+      shakeUntil = 0;
     }
 
     renderer.render(scene, camera);
